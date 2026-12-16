@@ -3,6 +3,7 @@ name: Android Build
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
 
@@ -15,8 +16,11 @@ concurrency:
 
 jobs:
   build:
-    name: Test and build debug APK
+    name: Test and build Android app
     runs-on: ubuntu-latest
+    environment: android-release
+    permissions:
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -27,11 +31,71 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Validate ML training script syntax
+        run: python3 -m py_compile ml/training/train_piece_classifier.py
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           # Matches app/build.gradle.kts: compileSdk 35 and AGP 8.7.3 defaults.
-          packages: 'platform-tools platforms;android-35 build-tools;34.0.0'
+          packages: 'platform-tools platforms;android-35 build-tools;34.0.0 ndk;28.2.13676358'
+
+      - name: Build Stockfish 19 for Android arm64 and ARM32
+        shell: bash
+        run: |
+          set -euo pipefail
+          STOCKFISH_DIR="$RUNNER_TEMP/Stockfish"
+          NDK_BIN="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          ARM64_OUT="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstockfish.so"
+          ARM32_OUT="$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a/libstockfish.so"
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a" \
+                   "$GITHUB_WORKSPACE/app/src/main/jniLibs/armeabi-v7a" \
+                   "$GITHUB_WORKSPACE/app/src/main/assets/engines/nnue"
+          git clone --depth 1 --branch sf_19 https://github.com/official-stockfish/Stockfish.git "$STOCKFISH_DIR"
+          cp "$STOCKFISH_DIR/Copying.txt" "$GITHUB_WORKSPACE/app/src/main/assets/stockfish-GPLv3.txt"
+          cat > "$GITHUB_WORKSPACE/app/src/main/assets/stockfish-source.txt" <<'EOF'
+          Stockfish 19 (tag sf_19)
+          Source: https://github.com/official-stockfish/Stockfish/tree/sf_19
+          License: GNU General Public License v3.0
+          NNUE network source: https://github.com/official-stockfish/networks (network files are CC0)
+          This engine and its matching NNUE network are built from the tagged upstream source by the ChessPilot Android Build workflow.
+          APK engine ABIs: arm64-v8a (Stockfish ARCH=armv8) and armeabi-v7a (Stockfish ARCH=armv7-neon; requires ARMv7 NEON CPU support).
+          The matching source archive, network, license, and checksums are published as the chesspilot-stockfish-gpl-source workflow artifact.
+          Each ABI's executable is packaged as lib/<ABI>/libstockfish.so so Android installs the matching binary in nativeLibraryDir.
+          EOF
+          export PATH="$NDK_BIN:$PATH"
+          cd "$STOCKFISH_DIR/src"
+          make net
+          NETWORK_NAME="$(sed -n 's/.*EvalFileDefaultName \"\(nn-[^\"]*\.nnue\)\".*/\1/p' evaluate.h)"
+          test -n "$NETWORK_NAME"
+          test -s "$NETWORK_NAME"
+          install -m 644 "$NETWORK_NAME" "$GITHUB_WORKSPACE/app/src/main/assets/engines/nnue/$NETWORK_NAME"
+          printf '%s\n' "$NETWORK_NAME" > "$GITHUB_WORKSPACE/app/src/main/assets/engines/nnue/default-network.txt"
+          sha256sum "$NETWORK_NAME" | tee "$GITHUB_WORKSPACE/stockfish-nnue.sha256"
+          tar -czf "$GITHUB_WORKSPACE/stockfish-source-sf_19.tar.gz" --exclude='.git' -C "$STOCKFISH_DIR" .
+
+          # Build the 64-bit executable first.
+          make -j2 build ARCH=armv8 COMP=ndk
+          make strip ARCH=armv8 COMP=ndk
+          install -m 755 stockfish "$ARM64_OUT"
+          file "$ARM64_OUT"
+          ARM64_CLASS="$(readelf -h "$ARM64_OUT" | awk -F: '/Class:/{gsub(/^ +/, "", $2); print $2; exit}')"
+          ARM64_MACHINE="$(readelf -h "$ARM64_OUT" | awk -F: '/Machine:/{gsub(/^ +/, "", $2); print $2; exit}')"
+          test "$ARM64_CLASS" = "ELF64"
+          test "$ARM64_MACHINE" = "AArch64"
+          sha256sum "$ARM64_OUT" | tee "$GITHUB_WORKSPACE/stockfish-arm64.sha256"
+
+          # Never reuse the arm64 object files for the 32-bit target.
+          make clean
+          make -j2 build ARCH=armv7-neon COMP=ndk
+          make strip ARCH=armv7-neon COMP=ndk
+          install -m 755 stockfish "$ARM32_OUT"
+          file "$ARM32_OUT"
+          ARM32_CLASS="$(readelf -h "$ARM32_OUT" | awk -F: '/Class:/{gsub(/^ +/, "", $2); print $2; exit}')"
+          ARM32_MACHINE="$(readelf -h "$ARM32_OUT" | awk -F: '/Machine:/{gsub(/^ +/, "", $2); print $2; exit}')"
+          test "$ARM32_CLASS" = "ELF32"
+          test "$ARM32_MACHINE" = "ARM"
+          sha256sum "$ARM32_OUT" | tee "$GITHUB_WORKSPACE/stockfish-arm32.sha256"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
@@ -39,13 +103,148 @@ jobs:
           # AGP 8.7.3 requires Gradle 8.9. This project has no checked-in wrapper yet.
           gradle-version: '8.9'
 
-      - name: Run unit tests and build debug APK
+      - name: Prepare release signing key from the environment secret
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          ANDROID_SIGNING_BUNDLE: ${{ secrets.ANDROID_SIGNING_BUNDLE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          raw = os.environ.get("ANDROID_SIGNING_BUNDLE", "")
+          if not raw:
+              raise SystemExit("Missing environment secret ANDROID_SIGNING_BUNDLE")
+          try:
+              bundle = json.loads(raw)
+              encoded = bundle["keystoreBase64"]
+              password = bundle["password"]
+              keystore = base64.b64decode(encoded, validate=True)
+          except Exception as exc:
+              raise SystemExit(f"ANDROID_SIGNING_BUNDLE is not a valid signing bundle: {exc}")
+          if not keystore or not password or "\n" in password or "\r" in password:
+              raise SystemExit("Signing bundle contains an empty or invalid keystore/password")
+
+          key_path = Path(os.environ["RUNNER_TEMP"]) / "chesspilot-upload-key.p12"
+          key_path.write_bytes(keystore)
+          key_path.chmod(0o600)
+          # Mask the embedded password too, not only the complete JSON secret.
+          print(f"::add-mask::{password}")
+          subprocess.run([
+              "keytool", "-list", "-keystore", str(key_path),
+              "-storetype", "PKCS12", "-storepass", password,
+              "-alias", "chesspilot-upload",
+          ], check=True, stdout=subprocess.DEVNULL)
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", tag)
+          if not match:
+              raise SystemExit("Release tags must use vMAJOR.MINOR.PATCH, for example v0.6.1")
+          major, minor, patch = map(int, match.groups())
+          if minor >= 1000 or patch >= 1000:
+              raise SystemExit("Minor and patch version components must each be below 1000")
+          version_code = major * 1_000_000 + minor * 1_000 + patch
+          if version_code < 1 or version_code > 2_100_000_000:
+              raise SystemExit("Tag produces a versionCode outside Android's supported range")
+
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"ANDROID_KEYSTORE_FILE={key_path}\n")
+              env_file.write(f"ANDROID_KEYSTORE_PASSWORD={password}\n")
+              env_file.write("ANDROID_KEY_ALIAS=chesspilot-upload\n")
+              env_file.write(f"ANDROID_VERSION_NAME={tag[1:]}\n")
+              env_file.write(f"ANDROID_VERSION_CODE={version_code}\n")
+          PY
+
+      - name: Run unit tests and build APK
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
         run: gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug
 
+      - name: Run unit tests and build signed release APK and AAB
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: gradle --no-daemon --stacktrace testReleaseUnitTest assembleRelease bundleRelease
+
+      - name: Verify release signatures
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          AAB="app/build/outputs/bundle/release/app-release.aab"
+          test -s "$APK"
+          test -s "$AAB"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose --print-certs "$APK"
+          jarsigner -verify -certs "$AAB" > "$RUNNER_TEMP/aab-signature-check.txt" 2>&1
+          grep -q "jar verified." "$RUNNER_TEMP/aab-signature-check.txt"
+          mkdir -p release-assets
+          APK_ASSET="chesspilot-${ANDROID_VERSION_NAME}-signed.apk"
+          AAB_ASSET="chesspilot-${ANDROID_VERSION_NAME}-signed.aab"
+          cp "$APK" "release-assets/$APK_ASSET"
+          cp "$AAB" "release-assets/$AAB_ASSET"
+          (cd release-assets && sha256sum "$APK_ASSET" "$AAB_ASSET" > SHA256SUMS)
+
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        uses: actions/upload-artifact@v7
         with:
           name: chesspilot-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload signed release files
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7
+        with:
+          name: chesspilot-release-${{ github.ref_name }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Stockfish GPL source and checksums
+        uses: actions/upload-artifact@v7
+        with:
+          name: chesspilot-stockfish-gpl-source
+          path: |
+            stockfish-source-sf_19.tar.gz
+            stockfish-arm64.sha256
+            stockfish-arm32.sha256
+            stockfish-nnue.sha256
+            app/src/main/assets/stockfish-GPLv3.txt
+            app/src/main/assets/stockfish-source.txt
+            app/src/main/assets/engines/nnue/*.nnue
+          if-no-files-found: error
+          retention-days: 90
+
+  publish-release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed release files
+        uses: actions/download-artifact@v7
+        with:
+          name: chesspilot-release-${{ github.ref_name }}
+          path: release-assets
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSETS=(release-assets/*)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${ASSETS[@]}" --repo "$GITHUB_REPOSITORY" --generate-notes
+          fi
+

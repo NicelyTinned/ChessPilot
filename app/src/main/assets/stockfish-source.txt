@@ -1,0 +1,8 @@
+Stockfish 19 (tag sf_19)
+Source: https://github.com/official-stockfish/Stockfish/tree/sf_19
+License: GNU General Public License v3.0
+NNUE network source: https://github.com/official-stockfish/networks (network files are CC0)
+The Android Build GitHub Actions workflow builds this engine from the tagged upstream source.
+Packaged ABIs: arm64-v8a (ARCH=armv8) and armeabi-v7a (ARCH=armv7-neon; ARMv7 NEON CPU support required).
+The matching source archive, license, NNUE network and SHA-256 checksums are published as the chesspilot-stockfish-gpl-source workflow artifact.
+Android installs the ABI-matched libstockfish.so under ApplicationInfo.nativeLibraryDir.

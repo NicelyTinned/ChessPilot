@@ -1,30 +1,46 @@
 # ChessPilot architecture
 
-## Layers (single `app` module for now; package-by-feature, split into Gradle modules if build times demand)
-ui (Compose, ViewModels) -> domain (chess, recognition, engine interfaces; pure Kotlin) -> data (Room, DataStore, TFLite, Stockfish process, MediaProjection).
-Dependencies point inward; Android types never leak into `chess/` so it is JVM-unit-testable.
+## Current module boundaries
 
-## Gaps found in the spec (decisions needed / proposed)
-1. **Stockfish distribution**: GPLv3. Shipping it makes the app GPL. Proposal: bundle prebuilt arm64-v8a/armeabi-v7a/x86_64 binaries as native libs (`jniLibs/*/libstockfish.so`, run via ProcessBuilder from `nativeLibraryDir`, since Android 10+ blocks exec from app data dirs). NNUE net file in assets, copied to filesDir.
-2. **Chess rules library**: no maintained Android-ready Kotlin one is guaranteed; options: `bhlangonijr/chesslib` (Java, MIT) or own move generator. Proposal: chesslib behind a `ChessRules` interface, with perft tests.
-3. **Training data**: no dataset ships with the spec. Proposal: synthetic generation from multiple open-licensed piece sets x board themes x highlight overlays, plus real screenshots from the target game. Model quality can't be promised until measured on a held-out set.
-4. **Foreground service**: MediaProjection on Android 10+ requires a foreground service of type `mediaProjection`; Android 14+ requires fresh consent per capture session and a `FOREGROUND_SERVICE_MEDIA_PROJECTION` permission. Android 15 adds the status-bar capture chip (must not be hidden).
-5. **Gesture dispatch**: AccessibilityService `dispatchGesture` taps need `canPerformGestures`; Play Store policy restricts non-accessibility uses of this API. APK sideload is the realistic distribution path; document this.
-6. **FLAG_SECURE**: some apps block capture; surface "unsupported" rather than work around it.
-7. **Side-to-move / castling / en passant** cannot come from pixels: proposal = infer from move diff between consecutive scans, otherwise ask the user.
-8. **Fair play**: state clearly in-app that use is for consenting private games; do not market for rated/online play.
-9. Missing from spec: logging, crash reporting (local only), localization, signing-key handling, CI, ProGuard rules for TFLite, min/target SDK policy (chosen: min 26, target 35).
+- `ui`: Compose screens and navigation.
+- `preferences`: app settings stored using DataStore.
+- `capture`: MediaProjection intent contract and one-shot foreground capture service.
+- `calibration`: normalized quadrilateral model, validation, profile persistence, and perspective rectification.
+- `recognition`: 13-class square classification, coordinate mapping, confidence review, and piece-placement FEN generation.
 
-## Dependency plan (added per phase, not before)
-P2: OpenCV (Android SDK module/maven), CameraX not needed. P3: LiteRT/TensorFlow Lite + support lib. P4: chesslib. P5: Stockfish binaries. P3/P4: Room (+ KSP).
+## Phase 2 data flow
 
-## Checklist
-- [x] P1 project skeleton, version catalog, theme, nav, Home, Settings (DataStore), About, unit test (written, unbuilt)
-- [ ] P1 verify: sync, build, run tests on a real SDK machine
-- [ ] P2 capture service + consent flow, calibration UI (4 handles), perspective warp, grid, Room profiles
-- [ ] P3 dataset generator, training, TFLite export, preprocessing, confidence gating UI
-- [ ] P4 board model, FEN, rules, history, state inference, perft/FEN tests
-- [ ] P5 Stockfish process + UCI client, analysis screen
-- [ ] P6 overlay service, pause/resume/stop, accessibility confirm-to-move
-- [ ] P7 device matrix testing, battery/memory profiling
-- [ ] P8 signing, release build, docs
+1. `CalibrationScreen` launches `MediaProjectionManager.createScreenCaptureIntent()` through the Activity Result API.
+2. After the user consents, the Activity starts `ScreenCaptureService` with the result code, consent data, and a `ResultReceiver`.
+3. The service enters foreground with a visible notification.
+4. One captured frame is saved under app-private cache; the receiver returns the local file path, capture then stops and resources are released.
+5. The user adjusts a normalized `BoardCorners` quadrilateral. `BoardPerspectiveTransform.rectifyBoard` creates a clean rectified board; `rectifyWithGrid` adds only a visual grid for the calibration preview.
+6. The user selects White-at-bottom or Black-at-bottom orientation. `CalibrationRepository` stores the profile name, normalized corner coordinates, and orientation in app-private preferences.
+
+## Phase 3 recognition data flow
+
+1. The user taps **Recognize pieces** after calibration. No background or continuous capture is performed.
+2. `BoardPerspectiveTransform.rectifyBoard` recreates the calibrated board without the preview grid lines so those lines do not contaminate the classifier input.
+3. `PieceBoardRecognizer` divides the 768×768 image into 64 square crops, applies a configurable inset, and classifies each crop with `PieceClassifier`.
+4. `PieceClassifier` runs the bundled `piece_classifier.tflite` model locally through the LiteRT Interpreter API. Its expected input is float32 `[1,128,128,3]` RGB values in the 0..255 range. Its expected output is float32 `[1,13]` softmax values.
+5. `PieceClass.modelOrder` is a fixed contract shared with `ml/training/train_piece_classifier.py` and `piece_classifier_labels.txt`.
+6. `BoardSquareCoordinates` converts image row/column coordinates to algebraic squares using the selected board orientation.
+7. `BoardPositionBuilder` outputs only the FEN piece-placement field. It reports missing/duplicate kings and below-threshold cells. It does not invent side-to-move, castling, en-passant, or move counters.
+8. The Compose `RecognitionPanel` highlights uncertain squares and lets the user manually correct any cell. Corrections rebuild the placement field. The user can copy that field to the clipboard.
+
+## Training assets
+
+The model training pipeline lives under `ml/training`. It requires an appropriately licensed dataset in the 13 `ml/dataset/<class>/` folders. No trained weights are checked in by default: without the training dataset there is no honest way to claim model accuracy. Training exports `app/src/main/assets/piece_classifier.tflite`, the label order, and a validation report. If the model asset is absent, the app displays a setup error rather than fake detections.
+
+## Geometry
+
+Corner order is clockwise: top-left, top-right, bottom-right, bottom-left. `BoardCorners.isValid()` rejects out-of-bounds points, crossed/concave geometry, tiny area, and near-zero edges. Normalized points let profiles survive resolution changes, but the user may need to re-adjust them when the board moves or changes aspect ratio.
+
+## Lifecycle and privacy constraints
+
+- A fresh user consent result is required for each capture session.
+- Capture remains one-shot and visible to the user.
+- Board processing and inference run locally; the app does not upload screenshots.
+- The model processes only the calibrated board crop, not unrelated screen content.
+- Low-confidence predictions are surfaced for review and are not silently treated as ground truth.
+- No continuous screen polling or automatic move execution is part of Phases 1–3.

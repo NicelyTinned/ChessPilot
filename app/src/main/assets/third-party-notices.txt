@@ -1,0 +1,13 @@
+ChessPilot third-party notices
+
+Chesslib 1.3.7
+Copyright 2017 Ben-Hur Carlos Vieira Langoni Junior.
+Licensed under the Apache License, Version 2.0.
+See chesslib-Apache-2.0.txt in this asset directory.
+Source: https://github.com/bhlangonijr/chesslib/tree/1.3.7
+
+Stockfish 19
+Stockfish is distributed under the GNU General Public License version 3.
+The Android Build workflow adds the matching GPLv3 license, source reference, source archive and checksums to the build outputs.
+Source: https://github.com/official-stockfish/Stockfish/tree/sf_19
+NNUE network source: https://github.com/official-stockfish/networks (CC0)

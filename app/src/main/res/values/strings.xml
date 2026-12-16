@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">ChessPilot</string>
+    <string name="capture_notification_channel">ChessPilot screen capture</string>
+    <string name="capture_notification_description">Visible notification while taking a one-time board screenshot.</string>
+    <string name="capture_notification_title">ChessPilot is capturing one screen frame</string>
+    <string name="capture_notification_text">Capture ends automatically after the screenshot is saved.</string>
+    <string name="stop_capture">Stop capture</string>
 </resources>

@@ -1,0 +1,71 @@
+name: Generate Android Signing Key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate-key:
+    name: Generate one-time upload key
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Generate PKCS#12 key and environment-secret bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUTPUT_DIR="$RUNNER_TEMP/chesspilot-signing"
+          mkdir -m 700 -p "$OUTPUT_DIR"
+          KEYSTORE="$OUTPUT_DIR/chesspilot-upload-key.p12"
+          BUNDLE="$OUTPUT_DIR/ANDROID_SIGNING_BUNDLE.json"
+          PASSWORD="$(openssl rand -base64 36 | tr -d '\n')"
+          umask 077
+
+          keytool -genkeypair \
+            -keystore "$KEYSTORE" \
+            -storetype PKCS12 \
+            -storepass "$PASSWORD" \
+            -keypass "$PASSWORD" \
+            -alias chesspilot-upload \
+            -keyalg RSA -keysize 4096 -validity 10000 \
+            -dname "CN=ChessPilot Upload, OU=Android, O=ChessPilot, C=PH"
+
+          KEYSTORE_BASE64="$(base64 < "$KEYSTORE" | tr -d '\n')" \
+          SIGNING_PASSWORD="$PASSWORD" \
+          python3 - "$BUNDLE" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          bundle = {
+              "keystoreBase64": os.environ["KEYSTORE_BASE64"],
+              "password": os.environ["SIGNING_PASSWORD"],
+          }
+          output = Path(sys.argv[1])
+          output.write_text(json.dumps(bundle, separators=(",", ":")), encoding="utf-8")
+          output.chmod(0o600)
+          PY
+
+          chmod 600 "$KEYSTORE"
+          keytool -list -keystore "$KEYSTORE" -storetype PKCS12 \
+            -storepass "$PASSWORD" -alias chesspilot-upload >/dev/null
+          echo "Signing key generated and validated. The private files will be uploaded as a short-lived artifact."
+
+      - name: Upload signing key and secret bundle
+        uses: actions/upload-artifact@v7
+        with:
+          name: chesspilot-android-signing-key
+          path: |
+            ${{ runner.temp }}/chesspilot-signing/chesspilot-upload-key.p12
+            ${{ runner.temp }}/chesspilot-signing/ANDROID_SIGNING_BUNDLE.json
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true

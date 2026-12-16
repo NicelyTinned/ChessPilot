@@ -17,9 +17,9 @@ fun AboutScreen(onBack: () -> Unit) {
         })
     }) { pad ->
         Column(Modifier.padding(pad).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("ChessPilot 0.1.0", style = MaterialTheme.typography.titleLarge)
+            Text("ChessPilot 0.5.0", style = MaterialTheme.typography.titleLarge)
             Text("A visual chess assistant for private games where every participant has agreed to engine assistance. " +
-                "Screen capture and interaction are always user-initiated and can be stopped at any time.")
+                "Screen capture is user-initiated and can be stopped at any time. The app currently supports local chess-position validation and Stockfish analysis; it does not control another app.")
         }
     }
 }

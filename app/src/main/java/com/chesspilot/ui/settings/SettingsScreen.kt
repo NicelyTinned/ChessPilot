@@ -33,9 +33,6 @@ fun SettingsScreen(s: AppSettings, update: ((AppSettings) -> AppSettings) -> Uni
             Text("Confidence threshold: ${(s.confidenceThreshold * 100).roundToInt()}%")
             Slider(s.confidenceThreshold, { v -> update { it.copy(confidenceThreshold = v) } }, valueRange = 0.5f..0.99f)
 
-            Section("Interaction")
-            Toggle("Confirm before executing a move", s.confirmBeforeMove) { v -> update { it.copy(confirmBeforeMove = v) } }
-
             Section("General")
             Text("Theme")
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {

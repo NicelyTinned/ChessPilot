@@ -12,3 +12,25 @@ build/
 *.p12
 signing-info.txt
 SHA256SUMS
+
+# Local ML training output and datasets may be large
+ml/output/
+
+# Python ML tooling
+__pycache__/
+*.py[cod]
+
+# Stockfish native executable and NNUE network are built by GitHub Actions, not committed.
+app/src/main/jniLibs/*/libstockfish.so
+app/src/main/assets/engines/nnue/*.nnue
+app/src/main/assets/engines/*/stockfish
+stockfish-source-sf_19.tar.gz
+stockfish-arm64.sha256
+stockfish-nnue.sha256
+app/src/main/assets/engines/nnue/default-network.txt
+
+stockfish-arm32.sha256
+
+# Locally generated Android signing bundle and key material
+signing/
+*.signing-bundle.json
