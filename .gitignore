@@ -1,0 +1,14 @@
+*.iml
+.gradle/
+local.properties
+.idea/
+build/
+*.jks
+*.keystore
+
+# Android signing material (never commit private keys or credentials)
+*.jks
+*.keystore
+*.p12
+signing-info.txt
+SHA256SUMS

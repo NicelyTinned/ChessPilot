@@ -1,0 +1,53 @@
+name: Generate Android Signing Key
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  generate:
+    name: Generate upload keystore
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Generate keystore and credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          STORE_PASSWORD="$(openssl rand -hex 24)"
+          KEY_PASSWORD="$(openssl rand -hex 24)"
+          KEY_ALIAS="chesspilot-upload"
+
+          keytool -genkeypair -v -keystore chesspilot-upload-key.jks -storetype JKS -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" -alias "$KEY_ALIAS" -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=ChessPilot Upload, OU=Android, O=ChessPilot, L=Unknown, ST=Unknown, C=US"
+
+          cat > signing-info.txt <<EOF
+          Android upload-key credentials
+          Keep this file private. Anyone with the keystore and passwords can sign builds as this key.
+
+          Keystore: chesspilot-upload-key.jks
+          Store type: JKS
+          Key alias: $KEY_ALIAS
+          Store password: $STORE_PASSWORD
+          Key password: $KEY_PASSWORD
+          EOF
+
+          sha256sum chesspilot-upload-key.jks > SHA256SUMS
+
+      - name: Upload private signing material
+        uses: actions/upload-artifact@v4
+        with:
+          name: chesspilot-signing-material
+          path: |
+            chesspilot-upload-key.jks
+            signing-info.txt
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 1
