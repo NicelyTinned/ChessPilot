@@ -29,4 +29,6 @@ Two workflows are included:
 
 **Security:** the signing artifact contains a private key and its passwords. Anyone who obtains it can sign an app update using that key. Run this workflow only in a private repository with trusted collaborators, restrict Actions access, and never commit the artifact or credentials. The artifact expires after one day, but manually delete it sooner once backed up. Keep at least one secure backup: losing the key can prevent updates signed with that key from being accepted.
 
-The build workflow intentionally builds an unsigned **debug** APK and needs no repository secrets or custom environment variables. The generated key is prepared for a later signed-release workflow; it is not automatically connected to the current Gradle release build.
+The build workflow intentionally builds an unsigned **debug** APK and needs no repository secrets or custom environment variables. It installs Android Platform 35 and Build Tools 34.0.0 explicitly, matching `compileSdk = 35` and Android Gradle Plugin 8.7.3. The project uses Gradle 8.9 and JDK 17; AGP 8.7 requires Gradle 8.9 and JDK 17. The generated key is prepared for a later signed-release workflow; it is not automatically connected to the current Gradle release build.
+
+The project currently does not include the Gradle Wrapper (`gradlew`). GitHub Actions therefore provisions Gradle 8.9 directly and invokes `gradle`. Adding and committing the Gradle Wrapper is recommended before distributing the project to other developers.
