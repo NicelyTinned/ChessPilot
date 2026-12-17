@@ -1,5 +1,13 @@
 # Development checklist
 
+## Kotlin / LiteRT compatibility
+The Kotlin Android and Compose compiler plugins share the `kotlin` version in
+`gradle/libs.versions.toml`. Keep them aligned. LiteRT 2.4.1 contains Kotlin
+metadata 2.4.0, so this project uses Kotlin 2.4.21 or newer within the 2.4
+release line; Kotlin 2.0.x cannot read that metadata. The current Kotlin Gradle
+plugin version is compatible with this project's AGP 8.7.3 and Gradle 8.9.
+
+
 ## Phase 1 — Foundation
 - [x] Kotlin / Compose project shell
 - [x] MVVM settings state
